@@ -9,9 +9,12 @@ import { StopFields } from '../../components/StopPanel.tsx';
 import {
   addDays,
   addMonths,
+  autoToManualDue,
   contractFits,
   currentPhase,
   cycleLabel,
+  defaultManualDue,
+  isManual,
   isPostpaid,
   isSeparate,
   nextCharge,
@@ -26,10 +29,10 @@ import { cnDateFull, flow, money } from '../../../../shared/format.ts';
 import { t } from '../../../../shared/i18n.ts';
 import { REMIND_DAYS, type Contract, type Cycle, type SubStatus, type Subscription } from '../../../../shared/types.ts';
 import { DatePicker } from '../../components/DatePicker.tsx';
-import { CatIcon, SubIcon } from '../../components/marks.tsx';
+import { CatIcon, PerkIcon, SubIcon } from '../../components/marks.tsx';
 import { Cell, Group } from '../../components/ui.tsx';
 import { Icon } from '../../components/icons.tsx';
-import { ClearablePreview, LinkInput, NumInput, Seg, Stepper, Toggle } from '../../components/inputs.tsx';
+import { ClearablePreview, LinkInput, NoteInput, NumInput, Seg, Stepper, Toggle } from '../../components/inputs.tsx';
 import { isDomainCat } from '../../derive.ts';
 
 import { stopForm } from '../../../../shared/stop-form.ts';
@@ -43,6 +46,7 @@ import { PersonProfileSheet } from '../PersonProfile.tsx';
 import { CurrencySelect, Picker, RegionSelect } from '../../components/Picker.tsx';
 
 import { transfersOf } from '../../../../shared/transfers.ts';
+import { perksOf } from '../../../../shared/perks.ts';
 
 import type { useEditorFields } from './useEditorFields.ts';
 import { CYCLES, STATUS } from './useEditorFields.ts';
@@ -145,7 +149,7 @@ export function BillingFields({ context }: { context: ReturnType<typeof useEdito
               onChange={(k) => {
                 const c = CYCLES.find(([key]) => key === k);
                 setCustom(!c);
-                if (c) up({ cycle: c[1] });
+                if (c) up({ cycle: c[1], ...(c[1].unit === 'lifetime' ? { renewal: undefined, nextDue: undefined } : {}) });
                 else up({ cycle: { unit: 'month', every: 2 } });
               }}
               options={[...CYCLES.map(([k]) => ({ value: k, label: cycleName(k) })), { value: 'custom', label: cycleName('custom') }]}
@@ -180,11 +184,52 @@ export function BillingFields({ context }: { context: ReturnType<typeof useEdito
               <Seg
                 small
                 value={f.billing ?? 'prepaid'}
-                onChange={(v) => up({ billing: v === 'postpaid' ? 'postpaid' : undefined })}
+                onChange={(v) =>
+                  up({
+                    billing: v === 'postpaid' ? 'postpaid' : undefined,
+                    ...(v === 'postpaid' ? { renewal: undefined, nextDue: undefined } : {}),
+                  })
+                }
                 options={[
                   ['prepaid', t('editor.billing.prepaid')],
                   ['postpaid', t('editor.billing.postpaid')],
                 ]}
+              />
+            </Cell>
+          )}
+          {f.cycle.unit !== 'lifetime' && f.billing !== 'postpaid' && f.settlement !== 'separate' && (
+            <Cell label={t('editor.field.renewal')}>
+              <Seg
+                small
+                value={f.renewal === 'manual' ? 'manual' : 'auto'}
+                onChange={(v) => {
+                  if (v === 'manual') {
+                    const saved = !isNew ? state.subscriptions.find((s) => s.id === f.id) : undefined;
+                    const wasAuto = !!saved && !isManual(currentPhase(saved, today));
+                    up({ renewal: 'manual', ...(wasAuto ? { nextDue: undefined } : {}) });
+                  } else {
+                    up({ renewal: undefined });
+                  }
+                }}
+                options={[
+                  ['auto', t('editor.renewal.auto')],
+                  ['manual', t('editor.renewal.manual')],
+                ]}
+              />
+            </Cell>
+          )}
+          {isManual(f) && (
+            <Cell label={t('editor.field.manualDue')}>
+              <DatePicker
+                value={
+                  f.nextDue ??
+                  (() => {
+                    const saved = !isNew ? state.subscriptions.find((s) => s.id === f.id) : undefined;
+                    const savedCur = saved ? currentPhase(saved, today) : undefined;
+                    return savedCur && !isManual(savedCur) ? autoToManualDue(savedCur, today) : defaultManualDue(f, today);
+                  })()
+                }
+                onChange={(v) => v && up({ nextDue: v })}
               />
             </Cell>
           )}
@@ -378,10 +423,10 @@ export function SharingFields({ context }: { context: ReturnType<typeof useEdito
             />
           )}
           <Cell label={t('editor.field.notes')}>
-            <input
+            <NoteInput
               value={f.proxy.note ?? ''}
               placeholder={t('editor.proxy.notePlaceholder')}
-              onChange={(e) => up({ proxy: { ...f.proxy!, note: val(e) || undefined } })}
+              onValue={(v) => up({ proxy: { ...f.proxy!, note: v || undefined } })}
             />
           </Cell>
         </>
@@ -434,7 +479,7 @@ function IconField({ f, up }: { f: Subscription; up: (p: Partial<Subscription>) 
 }
 
 export function MoreFields({ context }: { context: ReturnType<typeof useEditorFields> }) {
-  const { isNew, f, up, state, today, val, lt, setTransfer, linkedItems, setBundleSheet, more } = context;
+  const { isNew, f, up, state, today, val, lt, setTransfer, setPerk, linkedItems, setBundleSheet, more } = context;
   // 下次扣款日按保存后的样子显示：改了周期或提前天数，这里跟着重算；手动改的直接存成下次扣款日
   const saved = state.subscriptions.find((s) => s.id === f.id);
   const manualDue =
@@ -482,6 +527,40 @@ export function MoreFields({ context }: { context: ReturnType<typeof useEditorFi
             )}
           </Group>
         )}
+        {/* 附带权益：配额、折扣资格等非独立订阅权益；完成时随整张表单保存 */}
+        {!f.proxy && (
+          <Group
+            title={t('detail.perk.titleShort')}
+            action={
+              <button type="button" className="btn plain" onClick={() => setPerk({})}>
+                <Plus size={14} /> {t('common.add')}
+              </button>
+            }
+          >
+            {f.perks?.length ? (
+              perksOf(f).map((pk) => (
+                <Cell
+                  key={pk.id}
+                  label={
+                    <span className="ed-perk-label">
+                      <PerkIcon perk={pk} size={22} />
+                      <span>{pk.name}</span>
+                    </span>
+                  }
+                  onClick={() => setPerk({ perkId: pk.id })}
+                >
+                  {pk.used ? (
+                    <span className="badge">{t('detail.perk.status.used')}</span>
+                  ) : pk.cycle ? (
+                    <span className="muted">{cycleLabel(pk.cycle)}</span>
+                  ) : null}
+                </Cell>
+              ))
+            ) : (
+              <Cell label={<span className="muted">{t('detail.perk.none')}</span>} />
+            )}
+          </Group>
+        )}
         {!lt && (
           <>
             <Group title={t('editor.more.intro')}>
@@ -525,19 +604,23 @@ export function MoreFields({ context }: { context: ReturnType<typeof useEditorFi
                 <Toggle
                   checked={!!f.bonus}
                   onChange={(v) => {
-                    // 默认从下一次扣款日开始送一个周期
-                    const from = f.cycle.unit === 'lifetime' ? today : (nextCharge(f, today) ?? nthCharge(f.start, f.cycle, 1));
-                    up({ bonus: v ? { from, until: f.cycle.unit === 'lifetime' ? addMonths(from, 12) : nthCharge(from, f.cycle, 1) } : undefined });
+                    up((prev) => {
+                      if (!v) return { bonus: undefined };
+                      // 默认从下一次扣款日开始送一个周期；若尚未扣款/即将开始导致下次扣款就是开始日，则顺延到首个完整周期结束日
+                      const next = prev.cycle.unit === 'lifetime' ? today : nextCharge(prev, today);
+                      const from = prev.cycle.unit === 'lifetime' ? today : next && next > prev.start ? next : nthCharge(prev.start, prev.cycle, 1);
+                      return { bonus: { from, until: prev.cycle.unit === 'lifetime' ? addMonths(from, 12) : nthCharge(from, prev.cycle, 1) } };
+                    });
                   }}
                 />
               </Cell>
               {f.bonus && (
                 <>
                   <Cell label={t('editor.bonus.from')}>
-                    <DatePicker value={f.bonus.from} onChange={(v) => up({ bonus: { ...f.bonus!, from: v ?? today } })} />
+                    <DatePicker value={f.bonus.from} onChange={(v) => up((prev) => (prev.bonus ? { bonus: { ...prev.bonus, from: v ?? today } } : {}))} />
                   </Cell>
                   <Cell label={t('editor.bonus.until')}>
-                    <DatePicker value={f.bonus.until} onChange={(v) => up({ bonus: { ...f.bonus!, until: v ?? today } })} />
+                    <DatePicker value={f.bonus.until} onChange={(v) => up((prev) => (prev.bonus ? { bonus: { ...prev.bonus, until: v ?? today } } : {}))} />
                   </Cell>
                   <div className="cell bonus-quick">
                     {(
@@ -553,7 +636,7 @@ export function MoreFields({ context }: { context: ReturnType<typeof useEditorFi
                         key={l}
                         type="button"
                         className={`chip-btn ${f.bonus!.until === fn(f.bonus!.from) ? 'on' : ''}`}
-                        onClick={() => up({ bonus: { ...f.bonus!, until: fn(f.bonus!.from) } })}
+                        onClick={() => up((prev) => (prev.bonus ? { bonus: { ...prev.bonus, until: fn(prev.bonus.from) } } : {}))}
                       >
                         {t(`editor.bonus.quick.${l}`)}
                       </button>
@@ -573,24 +656,25 @@ export function MoreFields({ context }: { context: ReturnType<typeof useEditorFi
                     ['together', t('editor.settlement.together')],
                     ['separate', t('editor.settlement.separate')],
                   ]}
-                  onChange={(v) => up(setSettlement(f, v === 'separate', today))}
+                  onChange={(v) => up({ ...setSettlement(f, v === 'separate', today), ...(v === 'separate' ? { renewal: undefined } : {}) })}
                 />
               </Cell>
-              {manualDue && (
+              {manualDue && !isManual(f) && (
                 <Cell label={t('core.renewal.nextDue')}>
                   <DatePicker value={manualDue} onChange={(v) => v && up({ nextDue: v })} />
                 </Cell>
               )}
-              {(['chargeLeadDays', 'cancelLeadDays'] as const).map((field) => (
-                <Cell key={field} label={t(`core.renewal.${field}`)}>
-                  <Stepper
-                    label={t(`core.renewal.${field}`)}
-                    value={f[field] ?? 0}
-                    unit={(n) => t('editor.unit.day', { count: n })}
-                    onChange={(n) => up({ [field]: n })}
-                  />
-                </Cell>
-              ))}
+              {!isManual(f) &&
+                (['chargeLeadDays', 'cancelLeadDays'] as const).map((field) => (
+                  <Cell key={field} label={t(`core.renewal.${field}`)}>
+                    <Stepper
+                      label={t(`core.renewal.${field}`)}
+                      value={f[field] ?? 0}
+                      unit={(n) => t('editor.unit.day', { count: n })}
+                      onChange={(n) => up({ [field]: n })}
+                    />
+                  </Cell>
+                ))}
             </Group>
             <ContractFields f={f} up={up} today={today} />
             <Group title={t('editor.more.remind')}>

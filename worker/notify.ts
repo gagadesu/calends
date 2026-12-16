@@ -7,8 +7,10 @@ import {
   currentPhase,
   diffDays,
   effectiveStatus,
+  isManual,
   isPostpaid,
   isSeparate,
+  manualDue,
   nextCharge,
   phaseSubs,
   memberAboard,
@@ -210,6 +212,7 @@ export function buildDaily(state: AppState, today: string): Digest | undefined {
   const base = settings.baseCurrency;
   const renew: Row[] = [];
   const upcoming: ReminderCharge[] = [];
+  const manualBarkLines: string[] = [];
   const trials: Row[] = [];
   const ending: Row[] = [];
   const carpool: Row[] = [];
@@ -259,8 +262,37 @@ export function buildDaily(state: AppState, today: string): Digest | undefined {
       }
     }
     // 后付费停止、暂停后还有最后一张账单，同样提醒
-    const postpaid = isPostpaid(currentPhase(s, today));
-    if (st === 'active' || st === 'ending' || (postpaid && ['ended', 'terminated', 'paused'].includes(st))) {
+    const cur = currentPhase(s, today);
+    const postpaid = isPostpaid(cur);
+    const md = manualDue(s, today);
+    if (md) {
+      const d = diffDays(today, md.date);
+      // 手动续订：按 remindDays 提前提醒（提前 > 1 天时前一天再提醒一次）+ 到期当天提醒一次；逾期后不反复轰炸
+      if (d === remind || (remind > 1 && d === 1) || d === 0) {
+        const method = state.methods.find((m) => m.id === cur.methodId);
+        const price = priceAt(cur, md.date);
+        manualBarkLines.push(`Renew manually: ${s.name} ${money(price, cur.currency, { locale: 'en' })} ${nearDate(md.date, today, 'en')}`);
+        const conv = cur.currency !== base ? `≈ ${money(convert(price, cur.currency, base, fx), base)}` : undefined;
+        const manualTag = t('notify.renew.manualTag');
+        renew.push({
+          title: s.name,
+          sub: [relDays(d), cnDate(md.date, true), manualTag, method?.name].filter(Boolean).join(' · '),
+          amount: money(price, cur.currency),
+          amountSub: conv,
+          tone: d === 0 ? 'warn' : undefined,
+          icon: iconOf(s),
+          days: d,
+          detail: [cnDate(md.date, true), manualTag, method?.name].filter(Boolean).join(' · '),
+        });
+        headline.push(
+          t(d === 0 ? 'notify.renew.manualTodayHeadline' : 'notify.renew.manualHeadline', {
+            name: s.name,
+            when: relDays(d),
+            price: money(price, cur.currency),
+          }),
+        );
+      }
+    } else if (!isManual(cur) && (st === 'active' || st === 'ending' || (postpaid && ['ended', 'terminated', 'paused'].includes(st)))) {
       const n = nextCharge(s, today);
       if (n) {
         const d = diffDays(today, n);
@@ -269,7 +301,7 @@ export function buildDaily(state: AppState, today: string): Digest | undefined {
           // 后付费账单按所用那一期计价
           // 分开记时按这期还没缴的部分
           const due = chargesBetween(s, n, n, today).find((c) => !c.kind && !c.paidOn);
-          const price = postpaid || isSeparate(currentPhase(s, today)) ? (due?.amount ?? priceAt(s, n)) : priceAt(s, n);
+          const price = postpaid || isSeparate(cur) ? (due?.amount ?? priceAt(s, n)) : priceAt(s, n);
           upcoming.push(due ?? { sub: s, date: n, amount: price, currency: s.currency });
           const conv = s.currency !== base ? `≈ ${money(convert(price, s.currency, base, fx), base)}` : undefined;
           const introEnds = !(s.intro && s.intro.until > n) && !!s.intro && diffDays(s.intro.until, n) < 40;
@@ -410,9 +442,10 @@ export function buildDaily(state: AppState, today: string): Digest | undefined {
         .map((row) => [row.title, row.amount, row.sub].filter(Boolean).join(' ')),
     );
   const [first, ...rest] = messages;
+  const summary = [first?.body, ...rest.map((message) => `${message.title} · ${message.body}`), ...extra].filter(Boolean).join(' | ');
   const bark = {
-    title: first?.title ?? headline[0] ?? sections[0].heading,
-    body: [first?.body, ...rest.map((message) => `${message.title} · ${message.body}`), ...extra].filter(Boolean).join(' | '),
+    title: first?.title ?? (manualBarkLines.length ? 'Manual renewals' : (headline[0] ?? sections[0].heading)),
+    body: [summary, ...manualBarkLines].filter(Boolean).join('\n'),
   };
   return {
     key: `daily:${today}`,

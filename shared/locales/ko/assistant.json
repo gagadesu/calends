@@ -150,6 +150,7 @@
     "edit": "수정 후 추가",
     "dismiss": "무시",
     "dismissed": "무시함",
+    "superseded": "새 초안으로 대체됨",
     "added": "추가됨",
     "done": "완료",
     "view": "보기",
@@ -258,7 +259,8 @@
     "spent": "누적 지출",
     "changes": "변경 항목",
     "funding": "결제 출처",
-    "bundle": "상위 구독"
+    "bundle": "상위 구독",
+    "settled": "실제 결제액"
   },
   "v": {
     "exempt": "납부 면제",

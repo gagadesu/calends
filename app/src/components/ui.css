@@ -46,11 +46,22 @@
   cursor: pointer;
   transition:
     background var(--duration) var(--ease),
-    color var(--duration) var(--ease);
+    color var(--duration) var(--ease),
+    transform var(--duration) var(--ease);
 }
-.icon-btn:hover {
-  background: var(--hover);
-  color: var(--label);
+@media (hover: hover) {
+  .icon-btn:hover {
+    background: var(--hover);
+    color: var(--label);
+  }
+}
+.icon-btn:active:not(:disabled):not([data-disabled]) {
+  transform: translateY(1px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .icon-btn:active:not(:disabled):not([data-disabled]) {
+    transform: none;
+  }
 }
 .icon-btn.accent {
   background: var(--ink);
@@ -94,9 +105,11 @@
 .icon-btn.danger {
   color: var(--red);
 }
-.icon-btn.danger:hover {
-  background: var(--red-3);
-  color: var(--red);
+@media (hover: hover) {
+  .icon-btn.danger:hover {
+    background: var(--red-3);
+    color: var(--red);
+  }
 }
 .icon-btn svg,
 .icon-btn .i {
@@ -273,6 +286,25 @@
   padding-left: 0;
   border-left: 0;
 }
+/* 宽容器单行内联指标（1–4 项）：按内容自然宽度弹性分配列宽（如长日期多拿一点、短金额少占一点），避免被刚性 25% 硬折两行；双行叠放与 5+ 项维持等分网格保证竖线对齐 */
+@container (min-width: 521px) {
+  .metric-cards.inline:is([data-count='1'], [data-count='2'], [data-count='3'], [data-count='4']) .metric-grid {
+    display: flex;
+  }
+  .metric-cards.inline:is([data-count='1'], [data-count='2'], [data-count='3'], [data-count='4']) .metric-grid > div {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .metric-cards.inline:is([data-count='1'], [data-count='2'], [data-count='3'], [data-count='4']) .metric-grid > div:last-child {
+    padding-right: 0;
+  }
+  .metric-stack:has(> .metric-cards + .metric-cards) > .metric-cards.inline .metric-grid {
+    display: grid;
+  }
+  .metric-stack:has(> .metric-cards + .metric-cards) > .metric-cards.inline .metric-grid > div:last-child {
+    padding-right: 16px;
+  }
+}
 /* 八项排成两行四列：行间一条横线，各列竖线上下贯通、穿过横线 */
 .metric-cards.inline[data-count='8'] .metric-grid > div:nth-child(5) {
   padding-left: 0;
@@ -362,6 +394,46 @@
   :is(.metric-value, .metric-value .amt, .metric-value .amt .cur, .metric-value .amt .dec, .metric-value > b, .metric-grid > div > b) {
   font-size: var(--fs-3);
   font-weight: 500;
+}
+/* 深色分享卡（订阅卡片 .sc、年度回顾 .review）里的指标格用半透明暗底白字，不沿用浅色页面的白底大卡 */
+.sc .metric-cards {
+  margin-top: 18px;
+}
+.review .metric-cards {
+  margin-top: 8px;
+}
+:is(.sc, .review) .metric-cards .metric-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+:is(.sc, .review) .metric-cards .metric-grid > div {
+  padding: 10px 12px;
+  gap: 2px;
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--white-a12) 8%, transparent);
+  box-shadow: none;
+}
+:is(.sc, .review) .metric-cards .metric-top {
+  min-height: 0;
+}
+:is(.sc, .review) .metric-cards :is(.metric-top > small, .metric-grid > div > small) {
+  color: inherit;
+  opacity: 0.65;
+}
+:is(.sc, .review)
+  .metric-cards
+  :is(.metric-value, .metric-value .amt, .metric-value .amt .cur, .metric-value .amt .dec, .metric-value > b, .metric-grid > div > b) {
+  color: inherit;
+  font-size: var(--fs-2);
+  font-weight: 700;
+  line-height: 1.3;
+}
+.review .metric-cards :is(.metric-value, .metric-value .amt, .metric-value .amt .cur, .metric-value .amt .dec, .metric-value > b, .metric-grid > div > b) {
+  font-size: var(--fs-3);
+}
+:is(.sc, .review) .metric-cards :is(.metric-note, .metric-grid > div > span) {
+  color: inherit;
+  opacity: 0.78;
 }
 .metric-note,
 .metric-grid > div > span {

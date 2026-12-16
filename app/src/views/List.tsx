@@ -5,7 +5,19 @@ import { copyParts } from '../components/copy.tsx';
 import { StopBadge, StopText, stopDescription, stopLabel } from '../components/StopPanel.tsx';
 import { base } from '../base.ts';
 import { useEffect, useState } from 'react';
-import { activePhases, currentPhase, diffDays, effectiveStatus, monthlyMine, nextCharge, priceAt, upcomingPhase, isStopped } from '../../../shared/billing.ts';
+import {
+  activePhases,
+  currentPhase,
+  diffDays,
+  effectiveStatus,
+  isManual,
+  manualDue,
+  monthlyMine,
+  nextCharge,
+  priceAt,
+  upcomingPhase,
+  isStopped,
+} from '../../../shared/billing.ts';
 import { bundleSource, bundleView, childrenOf, displayCycle, followsParent, isFreeBundlePhase } from '../../../shared/bundle.ts';
 import { detailHistoryEnd } from './detail-data.ts';
 import { cnDate, cnDateAuto, money, nearDate, relDays } from '../../../shared/format.ts';
@@ -25,6 +37,8 @@ import { catColor, categories, isDomainCat, subImage, toBase } from '../derive.t
 import { useIconPalette } from '../iconTint.ts';
 import { useOrig } from '../display.ts';
 import { Gantt } from './Gantt.tsx';
+import { PerksView } from './PerksView.tsx';
+import { hasPerksOrBundles } from '../../../shared/perks.ts';
 import { perLabel } from './Overview.tsx';
 import { SortControl } from '../components/SortControl.tsx';
 import { FacetRow } from '../components/FacetRow.tsx';
@@ -39,10 +53,10 @@ type Sort = 'next' | 'cost' | 'name' | 'category' | 'method' | 'amount' | 'start
 type Dir = 'asc' | 'desc';
 /** 各排序的默认方向：最近扣款在前、最贵在前、名称 A→Z、分类按设置里的顺序、最新开始在前 */
 const DEFAULT_DIR: Record<Sort, Dir> = { next: 'asc', cost: 'desc', name: 'asc', category: 'asc', method: 'asc', amount: 'desc', start: 'desc' };
-type View = 'grid' | 'list' | 'gantt';
+type View = 'grid' | 'list' | 'gantt' | 'perks';
 const isSort = (v: string): v is Sort => ['next', 'cost', 'name', 'category', 'method', 'amount', 'start'].includes(v);
 const isDir = (v: string): v is Dir => v === 'asc' || v === 'desc';
-const isView = (v: string): v is View => ['grid', 'list', 'gantt'].includes(v);
+const isView = (v: string): v is View => ['grid', 'list', 'gantt', 'perks'].includes(v);
 
 const FILTERS = (): Array<[Filter, string]> => [
   ['all', t('list.all')],
@@ -103,6 +117,9 @@ export function List({
   };
   const marked = (k: Sort) => isMarked(k, sort, dir, ['next', DEFAULT_DIR.next]);
   const [view, setView] = usePref<View>('list-view', 'grid', isView);
+  // 零侵入：仅当整本账存在至少 1 条权益或关联订阅、且不在分类页时显示第 4 格「权益」；无权益时派生回落为 grid，绝不覆写同步偏好
+  const showPerksTab = !category && hasPerksOrBundles(state.subscriptions);
+  const activeView: View = view === 'perks' && !showPerksTab ? 'grid' : view;
   // 金额显示：原币，或折算成侧边栏选的货币（大字为折算后，小字为原币）
   const orig = useOrig();
   const money2 = orig ? 'orig' : state.settings.baseCurrency;
@@ -193,12 +210,14 @@ export function List({
     // 金额按列里显示的那个数（当前阶段、下次扣款日的价格）折算成本位币，跨币种才比得准
     if (sort === 'amount') return n0(amountOf(a)) - n0(amountOf(b));
     if (sort === 'start') return a.start.localeCompare(b.start);
-    return (nextCharge(viewOf(a), today) ?? '').localeCompare(nextCharge(viewOf(b), today) ?? '');
+    const da = manualDue(viewOf(a), today)?.date ?? nextCharge(viewOf(a), today) ?? '';
+    const db = manualDue(viewOf(b), today)?.date ?? nextCharge(viewOf(b), today) ?? '';
+    return da.localeCompare(db);
   };
   const rows = mine.filter(match).sort((a, b) => {
     if (sort === 'next') {
-      const na = nextCharge(viewOf(a), today);
-      const nb = nextCharge(viewOf(b), today);
+      const na = manualDue(viewOf(a), today)?.date ?? nextCharge(viewOf(a), today);
+      const nb = manualDue(viewOf(b), today)?.date ?? nextCharge(viewOf(b), today);
       if (!na || !nb) return na ? -1 : nb ? 1 : 0;
     }
     return dir === 'asc' ? asc(a, b) : asc(b, a);
@@ -252,7 +271,7 @@ export function List({
           </label>
         )}
         {/* 三种视图顶部一致；列表视图另可点表头排序，两处共用同一排序状态 */}
-        {!empty && (
+        {!empty && activeView !== 'perks' && (
           <SortControl
             value={sort}
             dir={dir}
@@ -278,18 +297,19 @@ export function List({
         {!empty && (
           <Seg
             small
-            value={view}
+            value={activeView}
             onChange={setView}
             options={[
               ['grid', t('list.view.grid')],
               ['list', t('list.view.list')],
               ['gantt', t('list.view.gantt')],
+              ...(showPerksTab ? ([['perks', t('list.view.perks')]] as Array<[View, string]>) : []),
             ]}
           />
         )}
       </Toolbar>
       <div className="page fade-in">
-        {!empty && (
+        {!empty && activeView !== 'perks' && (
           <div className="facets">
             {dirty && (
               <button
@@ -335,17 +355,20 @@ export function List({
         {empty ? (
           <EmptyState kind="subscriptions" size="hero" title={t('list.empty')} />
         ) : (
-          rows.length === 0 && <EmptyState kind="search" size="md" body={t('list.empty')} />
+          activeView !== 'perks' && rows.length === 0 && <EmptyState kind="search" size="md" body={t('list.empty')} />
         )}
-        {view === 'gantt' ? (
+        {activeView === 'perks' ? (
+          <PerksView state={state} today={today} query={q} onOpen={onOpen} />
+        ) : activeView === 'gantt' ? (
           rows.length > 0 && <Gantt rows={rows} state={state} today={today} onOpen={onOpen} />
-        ) : view === 'grid' ? (
+        ) : activeView === 'grid' ? (
           <div className="sgrid">
             {rows.map((s) => {
               const vs = viewOf(s);
               const st = effectiveStatus(vs, today);
+              const md = manualDue(vs, today);
               const n = nextCharge(vs, today);
-              const d = n ? diffDays(today, n) : undefined;
+              const d = md && (!state.readonly || md.state === 'active') ? diffDays(today, md.date) : n ? diffDays(today, n) : undefined;
               const cur = currentPhase(vs, today);
               const histEnd = isStopped(st)
                 ? detailHistoryEnd(vs, today).date
@@ -353,35 +376,59 @@ export function List({
               // 不续订且已无扣款时按停止日算临近
               const left = d ?? (st === 'ending' && histEnd ? diffDays(today, histEnd) : undefined);
               const v = shown(vs, n);
-              const up = upcomingPhase(vs, today);
               const m = state.methods.find((x) => x.id === cur.methodId);
+              const region = subRegion(cur, m);
+              const badges = cardBadges(state, s, today);
               const freeBundle = isFreeBundlePhase(cur);
               const parentInfo = cur.bundle?.parentId ? bundleSource(s, state.subscriptions, today) : undefined;
+              const subText = freeBundle ? (parentInfo ? t('detail.bundle.withParent', { name: parentInfo.parent.name }) : undefined) : v.sub;
+              const footText =
+                st === 'lifetime'
+                  ? s.start.slice(0, 7)
+                  : !state.readonly && md?.state === 'overdue'
+                    ? t('list.manualOverdue', { count: md.overdueDays })
+                    : !state.readonly && md?.state === 'due'
+                      ? t('list.manualDueToday')
+                      : n && !isStopped(st)
+                        ? nearDate(n, today)
+                        : md && !isStopped(st)
+                          ? cnDateAuto(md.date, today)
+                          : histEnd && isStopped(st)
+                            ? cnDateAuto(histEnd, today)
+                            : histEnd && st === 'ending'
+                              ? t('list.serviceUntil', { date: cnDateAuto(histEnd, today) })
+                              : freeBundle && followsParent(cur) && !isStopped(st)
+                                ? t('list.bundle.followsParent')
+                                : '';
               return (
                 <button key={s.id} className={`scard st-${st}`} onClick={() => onOpen(s)}>
                   <CardGlow sub={s} />
                   <div className="sc-top">
                     <SubIcon sub={s} size={48} parent={parentInfo?.parent} />
                     <span className="sc-flags">
-                      {/* 右上角放状态与标识：地区只显示国旗，待生效变更与并行只显示短标签，详情在提示里 */}
-                      {subRegion(cur, m) && (
-                        <span className="sc-region" title={regionLabel(subRegion(cur, m)!)}>
-                          <FlagImg cc={subRegion(cur, m)} />
+                      {/* 右上角：国旗始终锁定在最右侧；标签按优先级排在左侧，手机窄卡只露最优先的 1 个，其余折成 +N */}
+                      {badges.length > 0 && (
+                        <span className="sc-badges">
+                          {badges.map((b) => b.node)}
+                          {badges.length > 1 && (
+                            <span
+                              className="badge sc-more"
+                              data-tip-instant=""
+                              title={badges
+                                .slice(1)
+                                .map((b) => b.tip ?? b.label)
+                                .join('\n')}
+                            >
+                              +{badges.length - 1}
+                            </span>
+                          )}
                         </span>
                       )}
-                      {up && (
-                        <span className="badge blue" title={changeSummary(cur, up, st, today, state).full}>
-                          {changeSummary(cur, up, st, today, state).short}
+                      {region && (
+                        <span className="sc-region" title={regionLabel(region)}>
+                          <FlagImg cc={region} />
                         </span>
                       )}
-                      {parallelSummary(vs, cur, today) && (
-                        <span className="badge" title={parallelSummary(vs, cur, today)}>
-                          {t('list.badge.parallel')}
-                        </span>
-                      )}
-                      <SubBadges state={state} s={s} today={today}>
-                        <StopBadge sub={vs} today={today} />
-                      </SubBadges>
                     </span>
                   </div>
                   <div className="sc-name">
@@ -392,34 +439,24 @@ export function List({
                     <CatChip cat={s.category} />
                     <PayBadge m={m} />
                   </div>
-                  <div className="sc-price">
-                    {freeBundle ? (
-                      <>
-                        <span className="sc-included">{t('list.badge.included')}</span>
-                        <span className="sc-per">/{perLabel({ cycle: displayCycle(cur, today) })}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Amount plain value={v.value} ccy={v.ccy} />
-                        <span className="sc-per">/{perLabel(cur)}</span>
-                      </>
-                    )}
+                  <div className="sc-price-row">
+                    <div className="sc-price">
+                      {freeBundle ? (
+                        <>
+                          <span className="sc-included">{t('list.badge.included')}</span>
+                          <span className="sc-per">/{perLabel({ cycle: displayCycle(cur, today) })}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Amount plain value={v.value} ccy={v.ccy} />
+                          <span className="sc-per">/{perLabel(cur)}</span>
+                        </>
+                      )}
+                    </div>
+                    {subText && <div className="sc-sub">{subText}</div>}
                   </div>
                   <div className="sc-foot">
-                    <span>{freeBundle ? (parentInfo ? t('detail.bundle.withParent', { name: parentInfo.parent.name }) : '\u00a0') : (v.sub ?? '\u00a0')}</span>
-                    <span className={left != null && left <= 3 ? 'soon' : ''}>
-                      {st === 'lifetime'
-                        ? s.start.slice(0, 7)
-                        : n && !isStopped(st)
-                          ? nearDate(n, today)
-                          : histEnd && isStopped(st)
-                            ? cnDateAuto(histEnd, today)
-                            : histEnd && st === 'ending'
-                              ? t('list.serviceUntil', { date: cnDateAuto(histEnd, today) })
-                              : freeBundle && followsParent(cur) && !isStopped(st)
-                                ? t('list.bundle.followsParent')
-                                : ''}
-                    </span>
+                    <span className={left != null && left <= 3 ? 'soon' : ''}>{footText || '\u00a0'}</span>
                   </div>
                 </button>
               );
@@ -440,24 +477,26 @@ export function List({
                     ['next', t('list.col.next')],
                   ] as Array<[Sort, string]>
                 ).map(([k, l]) => (
-                  // 每列都可排序；只有正在排序（且不是默认的按下次扣款）的那一列带单支箭头
+                  // 每列都可排序；默认排序不显示箭头，悬停/聚焦渐显双向排序图标，激活后显示单支箭头
                   <button
                     key={k}
+                    type="button"
                     className={`lt-sort ${marked(k) ? 'on' : ''}`}
                     onClick={() => toggleSort(k)}
                     aria-sort={sort === k ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}
                     title={t(`list.sort.${k}`)}
                   >
                     {l}
-                    {marked(k) && <Icon name={dir === 'asc' ? 'arrow-up' : 'arrow-down'} size={12} />}
+                    <Icon name={marked(k) ? (dir === 'asc' ? 'arrow-up' : 'arrow-down') : 'updown'} size={12} className="lt-sort-ico" />
                   </button>
                 ))}
               </div>
               {rows.map((s) => {
                 const vs = viewOf(s);
                 const st = effectiveStatus(vs, today);
+                const md = manualDue(vs, today);
                 const n = nextCharge(vs, today);
-                const d = n ? diffDays(today, n) : undefined;
+                const d = md && (!state.readonly || md.state === 'active') ? diffDays(today, md.date) : n ? diffDays(today, n) : undefined;
                 const cur = currentPhase(vs, today);
                 const histEnd = isStopped(st)
                   ? detailHistoryEnd(vs, today).date
@@ -546,11 +585,23 @@ export function List({
                         t('list.status.lifetime')
                       ) : isStopped(st) ? (
                         <>{tx('list.endedOn', { date: <small>{histEnd ? cnDateAuto(histEnd, today) : '—'}</small> })}</>
+                      ) : !state.readonly && md?.state === 'overdue' ? (
+                        <>
+                          {cnDate(md.date)}
+                          <small>{t('list.manualOverdue', { count: md.overdueDays })}</small>
+                        </>
+                      ) : !state.readonly && md?.state === 'due' ? (
+                        <>
+                          {cnDate(md.date)}
+                          <small>{t('list.manualDueToday')}</small>
+                        </>
                       ) : n ? (
                         <>
                           {cnDate(n)}
                           <small>{relDays(d!)}</small>
                         </>
+                      ) : md ? (
+                        cnDate(md.date)
                       ) : st === 'ending' && histEnd ? (
                         // 不续订、已无下次扣款时显示停止日（含当天的最后服务日），与网格卡片一致
                         <>{tx('list.serviceUntil', { date: <small>{cnDateAuto(histEnd, today)}</small> })}</>
@@ -566,7 +617,7 @@ export function List({
             </div>
           </div>
         )}
-        {dirty && rows.length > 0 && (
+        {dirty && activeView !== 'perks' && rows.length > 0 && (
           <ListReport
             key={reportKey}
             reportKey={reportKey}
@@ -747,11 +798,17 @@ function CardGlow({ sub }: { sub: Subscription }) {
   return <div className="sc-glow mesh" style={style as Record<string, string>} />;
 }
 
-/** 卡片与列表视图共用的状态徽章（试用、即将到期、暂停、已结束、被停用）；未开始、合租、代付由 SubBadges 统一判定 */
+/** 卡片与列表视图共用的状态徽章（试用、买断、即将到期、暂停、已结束、被停用）；未开始、合租、代付由 SubBadges 统一判定 */
 function StatusBadges({ st }: { st: string }) {
   return (
     <>
       {st === 'trial' && <span className="badge green">{t('list.status.trialShort')}</span>}
+      {st === 'lifetime' && (
+        <span className="badge green icon-text">
+          <Icon name="infinity" size={12} />
+          {t('list.status.lifetime')}
+        </span>
+      )}
       {st === 'ending' && <span className="badge orange">{t('list.status.ending')}</span>}
       {st === 'paused' && <span className="badge">{t('list.status.pausedShort')}</span>}
       {st === 'ended' && <span className="badge">{t('list.status.ended')}</span>}
@@ -760,12 +817,16 @@ function StatusBadges({ st }: { st: string }) {
   );
 }
 
+/** 套餐子项「+N」悬停提示：先写明是关联订阅及数量，再逐行列出子项名称 */
+const kidsTitle = (kids: ReturnType<typeof childrenOf>) => `${t('detail.bundle.title', { count: kids.length })}\n${kids.map((k) => k.sub.name).join('\n')}`;
+
 /** Both list layouts use the same relationship and upcoming-state rules. */
 function SubBadges({ state, s, today, children }: { state: AppState; s: Subscription; today: string; children?: React.ReactNode }) {
   const subs = state.subscriptions ?? [];
   const vs = bundleView(s, subs);
   const st = effectiveStatus(vs, today);
   const cur = currentPhase(vs, today);
+  const md = manualDue(vs, today);
   const up = upcomingPhase(vs, today);
   const freeBundle = isFreeBundlePhase(cur);
   const kids = childrenOf(s.id, subs, today);
@@ -773,11 +834,18 @@ function SubBadges({ state, s, today, children }: { state: AppState; s: Subscrip
     <>
       {st === 'upcoming' && !up && <span className="badge blue">{t('list.status.upcoming')}</span>}
       <StatusBadges st={st} />
+      {!state.readonly && md?.state === 'overdue' ? (
+        <span className="badge orange">{t('list.status.manualOverdue', { count: md.overdueDays })}</span>
+      ) : !state.readonly && md?.state === 'due' ? (
+        <span className="badge orange">{t('list.status.manualDueToday')}</span>
+      ) : isManual(cur) && !isStopped(st) ? (
+        <span className="badge">{t('list.badge.manual')}</span>
+      ) : null}
       {children}
       {freeBundle && <span className="badge blue">{t('list.badge.included')}</span>}
       {!freeBundle && cur.bundle?.parentId && <span className="badge">{t('list.badge.addon')}</span>}
       {kids.length > 0 && (
-        <span className="badge" title={kids.map((k) => k.sub.name).join(t('core.listSep'))}>
+        <span className="badge" data-tip-instant="" title={kidsTitle(kids)}>
           +{kids.length}
         </span>
       )}
@@ -786,4 +854,243 @@ function SubBadges({ state, s, today, children }: { state: AppState; s: Subscrip
       {s.proxy && <ProxyBadge state={state} s={s} today={today} />}
     </>
   );
+}
+
+/**
+ * 订阅卡片右上角标签按决策重要度排成 5 档：
+ * 1. 当前生命周期状态（被停用 / 已退订 / 不续订 / 暂停 / 试用 / 买断 / 未开始）
+ * 2. 待生效变动（将调价或换方案 > 并行）
+ * 3. 停用退款明细
+ * 4. 共享或套餐角色（合租 / 拼车 > 含在套餐 / 附加）
+ * 5. 套餐子项数（+N，放最后避免与窄卡折叠计数「+N」相邻撞车）
+ */
+function cardBadges(state: AppState, s: Subscription, today: string): Array<{ key: string; label: string; tip?: string; node: React.ReactNode }> {
+  const subs = state.subscriptions ?? [];
+  const vs = bundleView(s, subs);
+  const st = effectiveStatus(vs, today);
+  const cur = currentPhase(vs, today);
+  const md = manualDue(vs, today);
+  const up = upcomingPhase(vs, today);
+  const freeBundle = isFreeBundlePhase(cur);
+  const kids = childrenOf(s.id, subs, today);
+  const out: Array<{ key: string; label: string; tip?: string; node: React.ReactNode }> = [];
+
+  if (!state.readonly && md?.state === 'overdue') {
+    const label = t('list.status.manualOverdue', { count: md.overdueDays });
+    out.push({
+      key: 'manual-due',
+      label,
+      node: (
+        <span key="manual-due" className="badge orange">
+          {label}
+        </span>
+      ),
+    });
+  } else if (!state.readonly && md?.state === 'due') {
+    const label = t('list.status.manualDueToday');
+    out.push({
+      key: 'manual-due',
+      label,
+      node: (
+        <span key="manual-due" className="badge orange">
+          {label}
+        </span>
+      ),
+    });
+  }
+
+  if (st === 'terminated') {
+    const label = t('list.status.terminated');
+    out.push({
+      key: 'st',
+      label,
+      node: (
+        <span key="st" className="badge red">
+          {label}
+        </span>
+      ),
+    });
+  } else if (st === 'ended') {
+    const label = t('list.status.ended');
+    out.push({
+      key: 'st',
+      label,
+      node: (
+        <span key="st" className="badge">
+          {label}
+        </span>
+      ),
+    });
+  } else if (st === 'ending') {
+    const label = t('list.status.ending');
+    out.push({
+      key: 'st',
+      label,
+      node: (
+        <span key="st" className="badge orange">
+          {label}
+        </span>
+      ),
+    });
+  } else if (st === 'paused') {
+    const label = t('list.status.pausedShort');
+    out.push({
+      key: 'st',
+      label,
+      node: (
+        <span key="st" className="badge">
+          {label}
+        </span>
+      ),
+    });
+  } else if (st === 'trial') {
+    const label = t('list.status.trialShort');
+    out.push({
+      key: 'st',
+      label,
+      node: (
+        <span key="st" className="badge green">
+          {label}
+        </span>
+      ),
+    });
+  } else if (st === 'lifetime') {
+    const label = t('list.status.lifetime');
+    out.push({
+      key: 'st',
+      label,
+      node: (
+        <span key="st" className="badge green icon-text">
+          <Icon name="infinity" size={12} />
+          {label}
+        </span>
+      ),
+    });
+  } else if (st === 'upcoming' && !up) {
+    const label = t('list.status.upcoming');
+    out.push({
+      key: 'st',
+      label,
+      node: (
+        <span key="st" className="badge blue">
+          {label}
+        </span>
+      ),
+    });
+  }
+
+  const manualUrgent = !state.readonly && (md?.state === 'overdue' || md?.state === 'due');
+  if (isManual(cur) && !isStopped(st) && !manualUrgent) {
+    const label = t('list.badge.manual');
+    out.push({
+      key: 'manual',
+      label,
+      node: (
+        <span key="manual" className="badge">
+          {label}
+        </span>
+      ),
+    });
+  }
+
+  if (up) {
+    const ch = changeSummary(cur, up, st, today, state);
+    out.push({
+      key: 'up',
+      label: ch.short,
+      tip: ch.full,
+      node: (
+        <span key="up" className="badge blue" title={ch.full}>
+          {ch.short}
+        </span>
+      ),
+    });
+  }
+  const parallel = parallelSummary(vs, cur, today);
+  if (parallel) {
+    const label = t('list.badge.parallel');
+    out.push({
+      key: 'parallel',
+      label,
+      tip: parallel,
+      node: (
+        <span key="parallel" className="badge" title={parallel}>
+          {label}
+        </span>
+      ),
+    });
+  }
+
+  const stop = stopLabel(cur, today);
+  if (stop) {
+    out.push({
+      key: 'stop',
+      label: stop,
+      node: <StopBadge key="stop" sub={vs} today={today} />,
+    });
+  }
+
+  if (s.share?.role === 'owner' && s.share.members.length > 0) {
+    const label = t('list.badge.share');
+    out.push({
+      key: 'share',
+      label,
+      node: (
+        <span key="share" className="badge blue">
+          {label}
+        </span>
+      ),
+    });
+  } else if (s.share?.role === 'member') {
+    const label = t('list.badge.joined');
+    out.push({
+      key: 'share',
+      label,
+      node: (
+        <span key="share" className="badge blue">
+          {label}
+        </span>
+      ),
+    });
+  }
+  if (freeBundle) {
+    const label = t('list.badge.included');
+    out.push({
+      key: 'bundle',
+      label,
+      node: (
+        <span key="bundle" className="badge blue">
+          {label}
+        </span>
+      ),
+    });
+  } else if (cur.bundle?.parentId) {
+    const label = t('list.badge.addon');
+    out.push({
+      key: 'bundle',
+      label,
+      node: (
+        <span key="bundle" className="badge">
+          {label}
+        </span>
+      ),
+    });
+  }
+
+  if (kids.length > 0) {
+    const label = `+${kids.length}`;
+    const tip = kidsTitle(kids);
+    out.push({
+      key: 'kids',
+      label,
+      tip,
+      node: (
+        <span key="kids" className="badge" data-tip-instant="" title={tip}>
+          {label}
+        </span>
+      ),
+    });
+  }
+
+  return out;
 }

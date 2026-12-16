@@ -230,7 +230,7 @@
   cursor: pointer;
   transition: opacity var(--duration) var(--ease);
 }
-.file-card:hover .file-check,
+/* 多选勾选框仅在按住 Command / Ctrl 或已选中进入 picking 态时出现，日常浏览与悬停不常驻 */
 .file-check:focus-visible,
 .file-sections.picking .file-check {
   opacity: 1;
@@ -346,7 +346,7 @@
   border: var(--hairline) dashed var(--label-3);
 }
 
-/* 列表视图：一行一个文件，缩略图、名称与那一项、支付、原始文件名、上传时间、类型、大小；每组顶部一行列名 */
+/* 列表视图：一行一个文件，缩略图、名称与那一项、支付、原始文件名、日期、类型、大小；每组顶部一行可排序列名 */
 .file-rows {
   display: grid;
   border-radius: var(--r);
@@ -357,11 +357,14 @@
 .file-row {
   position: relative;
   display: grid;
-  grid-template-columns: 44px minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr) 84px 40px 64px 20px;
+  grid-template-columns: 44px minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr) 84px 40px 64px;
   align-items: center;
   gap: 14px;
   min-height: 60px;
   padding: 8px 14px;
+}
+.file-sections.picking .file-row {
+  grid-template-columns: 44px minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr) 84px 40px 64px 20px;
 }
 .file-row + .file-row {
   box-shadow: inset 0 var(--hairline) 0 var(--line);
@@ -475,15 +478,26 @@
   flex-wrap: nowrap;
   flex-shrink: 0;
 }
+.file-row-item-date {
+  display: none;
+}
 .file-row-type,
 .file-row-size,
-.file-row-up,
+.file-row-date,
 .file-row-name,
 .file-row-pay {
   min-width: 0;
   font-size: var(--fs-1);
   color: var(--label-2);
   font-variant-numeric: tabular-nums;
+}
+.file-row-date.fallback {
+  color: var(--label-3);
+}
+.file-row:not(.file-row-head) .file-row-date[title] {
+  position: relative;
+  z-index: 2;
+  cursor: pointer;
 }
 .file-row-name,
 .file-row-pay span {
@@ -506,8 +520,28 @@
 .file-row.file-row-head:hover {
   background: none;
 }
-.file-row-head > span {
+.file-row-head > span,
+.file-row-head > .lt-sort {
   color: var(--label-3);
+}
+.file-row-head > .lt-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  justify-self: start;
+  overflow: visible;
+}
+.file-row-head > .lt-sort.lt-r {
+  justify-self: end;
+}
+@media (hover: hover) {
+  .file-row-head > .lt-sort:hover {
+    color: var(--label);
+  }
+}
+.file-row-head > .lt-sort:focus-visible,
+.file-row-head > .lt-sort.on {
+  color: var(--label);
 }
 .file-row-size {
   text-align: right;
@@ -517,7 +551,6 @@
   top: auto;
   left: auto;
 }
-.file-row:hover .file-check,
 .file-sections.picking .file-rows .file-check {
   opacity: 1;
 }
@@ -532,20 +565,19 @@
 .file-row.loading .file-row-text b {
   color: var(--label-2);
 }
-@media (hover: none) {
-  .file-row {
-    grid-template-columns: 44px minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr) 84px 40px 64px;
-  }
-}
 @media (max-width: 860px) {
-  .file-row {
+  .file-row,
+  .file-sections.picking .file-row {
     grid-template-columns: 44px minmax(0, 1fr) auto;
     gap: 12px;
+  }
+  .file-row-item-date {
+    display: inline;
   }
   .file-row-type,
   .file-row-pay,
   .file-row-name,
-  .file-row-up,
+  .file-row-date,
   .file-row-head {
     display: none;
   }

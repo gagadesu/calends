@@ -133,9 +133,9 @@ export function PeopleView({ state, today, onOpen }: { state: AppState; today: s
               <div className="people-head table-head" role="row">
                 {columns.flatMap(([key, label], index) => [
                   <div key={key} role="columnheader" aria-sort={sort === key ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
-                    <button className={`lt-sort ${marked(key) ? 'on' : ''}`} onClick={() => toggleSort(key)}>
+                    <button type="button" className={`lt-sort ${marked(key) ? 'on' : ''} ${index > 0 ? 'lt-r' : ''}`} onClick={() => toggleSort(key)}>
                       {label}
-                      {marked(key) && <Icon name={dir === 'asc' ? 'arrow-up' : 'arrow-down'} size={12} />}
+                      <Icon name={marked(key) ? (dir === 'asc' ? 'arrow-up' : 'arrow-down') : 'updown'} size={12} className="lt-sort-ico" />
                     </button>
                   </div>,
                   ...(index === 0
@@ -207,6 +207,7 @@ export function PersonRow({ l, base, today, onClick }: { l: PersonLedger; base: 
         {plans.length > 4 && (
           <span
             className="people-more"
+            data-tip-instant=""
             title={plans
               .slice(4)
               .map((sub) => planTitle(sub.id))

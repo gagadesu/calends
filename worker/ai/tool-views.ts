@@ -1,4 +1,6 @@
-import { amountTotal, chargesTotal, dueTotal, type FxTotal } from '../../shared/fx-total.ts';
+import { netCost } from '../../shared/transfers.ts';
+import { perkStatus, resalesForPerk, resaleValue } from '../../shared/perks.ts';
+import { sumTotals, amountTotal, chargesTotal, dueTotal, type FxTotal } from '../../shared/fx-total.ts';
 import { personSummary } from '../../shared/avatar.ts';
 import {
   renewalDates,
@@ -9,8 +11,10 @@ import {
   cycleLabel,
   diffDays,
   effectiveStatus,
+  isManual,
   isSeparate,
   lastCharge,
+  manualDue,
   collectionAnchor,
   type MemberDue,
   memberCollection,
@@ -23,6 +27,7 @@ import {
   phaseSubs,
   priceAt,
   stopSummary,
+  upcomingPhase,
   type Charge,
 } from '../../shared/billing.ts';
 import { currentContract } from '../../shared/contract.ts';
@@ -159,10 +164,64 @@ export type Scope = 'mine' | 'share_owner' | 'share_member' | 'proxy';
 export const kindOf = (s: Subscription): Scope =>
   s.proxy ? 'proxy' : s.share?.role === 'owner' ? 'share_owner' : s.share?.role === 'member' ? 'share_member' : 'mine';
 
+/** 服务到期日：有下次未付扣款时沿用 renewalDates；无后续扣款但最终阶段有未过期的结束日（如已付清的不续订或即将生效的不续订阶段）时回退到该结束日 */
+export function serviceExpiresOf(view: Subscription, today: string): string | null {
+  const fromRenewal = renewalDates(view, today).serviceExpires;
+  if (fromRenewal) return fromRenewal;
+  const st = effectiveStatus(view, today);
+  if (st === 'ended' || st === 'terminated' || st === 'lifetime') return null;
+  const latest = phaseSubs(view).at(-1);
+  if (!latest || latest.cycle.unit === 'lifetime' || latest.status === 'terminated' || !latest.end || latest.end < today) return null;
+  return latest.end;
+}
+
+/** 多阶段订阅存在尚未生效的新阶段时，在预览/读取输出里带出下一阶段摘要（避免当前阶段仍为 active / stop:null 时引起歧义） */
+export function upcomingPhaseOut(view: Subscription, today: string) {
+  if (!view.phases?.length) return undefined;
+  const up = upcomingPhase(view, today);
+  if (!up) return undefined;
+  return {
+    start: up.start,
+    status: effectiveStatus(up, up.start),
+    end: up.end ?? null,
+    bonus: up.bonus ?? null,
+    stop: stopSummary(up, up.start) ?? null,
+  };
+}
+
+export function netCostOut(st: AppState, s: Subscription, today: string, out?: string) {
+  const c = netCost(st, s, today, out ?? st.settings.baseCurrency);
+  return {
+    ...partialOut(c.partial),
+    currency: c.currency,
+    service: fin(c.service),
+    bought: fin(c.bought),
+    sold: fin(c.sold),
+    recovered: fin(c.recovered),
+    incomplete: c.incomplete,
+    net: fin(c.net),
+    holding_from: c.from,
+    holding_until: c.until,
+    holding_days: c.days,
+    per_month: fin(c.perMonth),
+    per_day: fin(c.perDay),
+    complete: !c.incomplete && !s.estimateFrom,
+  };
+}
+
+export function perksOut(st: AppState, s: Subscription, today: string, out?: string) {
+  return (s.perks ?? []).map((p) => {
+    const rows = resalesForPerk(s, p.id).filter((r) => r.date <= today);
+    const total = sumTotals(rows.map((r) => amountTotal(r.amount, r.currency, resaleValue(st, r, out))));
+    return { ...p, status: perkStatus(s, p, today), recovered: total.incomplete ? null : fin(total.value), incomplete: total.incomplete, ...partialOut(total) };
+  });
+}
+
 export function row(st: AppState, s: Subscription, today: string, out?: string) {
   const view = bundleView(s, st.subscriptions);
   const cur = currentPhase(view, today);
   const next = nextCharge(view, today);
+  const up = upcomingPhaseOut(view, today);
   // 换区后旧阶段还在跑：每月成本按并行各段之和，另列出同时进行的旧阶段
   const monthly = monthlyGross(view, today, st.fx);
   const parallel = view.phases?.length ? activePhases(view, today).filter((v) => v.start !== cur.start) : [];
@@ -171,6 +230,19 @@ export function row(st: AppState, s: Subscription, today: string, out?: string) 
   return {
     id: s.id,
     name: s.name,
+    ...(s.perks?.length
+      ? {
+          perks: s.perks.map((p) => ({
+            id: p.id,
+            name: p.name,
+            ...(p.icon ? { icon: p.icon } : {}),
+            status: perkStatus(view, p, today),
+            used: !!p.used,
+            until: p.until ?? null,
+            linked_sub_id: p.linkedSubId ?? null,
+          })),
+        }
+      : {}),
     account: s.account ?? null,
     category: s.category,
     tags: s.tags,
@@ -181,8 +253,13 @@ export function row(st: AppState, s: Subscription, today: string, out?: string) 
     monthly: { ...money(st, monthly, cur.currency, undefined, out), ...partialOut(monthlyPriceTotal(st, view, today, out ?? st.settings.baseCurrency)) },
     my_share_factor: round(myShareFactor(cur, today)),
     next_charge: next ?? null,
-    service_expires: renewalDates(view, today).serviceExpires ?? null,
+    service_expires: serviceExpiresOf(view, today),
     cancel_by: renewalDates(view, today).cancelBy ?? null,
+    ...(isManual(cur) ? { renewal: 'manual' as const } : {}),
+    ...(() => {
+      const md = manualDue(view, today);
+      return md ? { manual_due: { date: md.date, state: md.state, overdue_days: md.overdueDays } } : {};
+    })(),
     ...contractView(view, today),
     last_charge: lastCharge(view, today) ?? null,
     method: st.methods.find((m) => m.id === cur.methodId)?.name ?? null,
@@ -193,6 +270,7 @@ export function row(st: AppState, s: Subscription, today: string, out?: string) 
     end: s.end ?? null,
     stop: stopSummary(cur, today) ?? null,
     has_planned_change: !!s.phases?.some((p) => p.planned),
+    ...(up ? { upcoming_phase: up } : {}),
     ...(cur.bundle?.parentId
       ? {
           bundle: {
@@ -211,6 +289,7 @@ export function row(st: AppState, s: Subscription, today: string, out?: string) 
             return {
               id: c.id,
               name: c.name,
+              ...(c.icon ? { icon: c.icon } : {}),
               status: effectiveStatus(cv, today),
               price: money(st, cc.price, cc.currency, undefined, out),
               cycle: cycleLabel(displayCycle(cc, cycleDay)),
@@ -287,12 +366,22 @@ export function computedOf(st: AppState, s: Subscription, today: string) {
   const all = cashChargesBetween(s, '1970-01-01', today, today).filter((c) => !c.projected);
   const gaps = fxGaps();
   const spent = all.reduce((sum, c) => sum + (gaps.note(chargeBaseOrNaN(st, c), chargeCcy(c)) as number), 0);
+  const up = upcomingPhaseOut(s, today);
   return {
     status: effectiveStatus(s, today),
     next_charge: nextCharge(s, today) ?? null,
+    service_expires: serviceExpiresOf(s, today),
     last_charge: lastCharge(s, today) ?? null,
+    perks: perksOut(st, s, today),
+    net_cost: netCostOut(st, s, today),
     spent_total: { amount: fin(spent), currency: st.settings.baseCurrency, charges: all.length, ...gaps.out(), ...partialOut(chargesTotal(st, all)) },
     stop: stopSummary(currentPhase(s, today), today) ?? null,
+    ...(isManual(currentPhase(s, today)) ? { renewal: 'manual' as const } : {}),
+    ...(() => {
+      const md = manualDue(s, today);
+      return md ? { manual_due: { date: md.date, state: md.state, overdue_days: md.overdueDays } } : {};
+    })(),
+    ...(up ? { upcoming_phase: up } : {}),
     // 账单与缴费分开记：账单日已过还没缴清的各期
     ...(phaseSubs(s).some(isSeparate) ? { unpaid_bills: unpaidOf(st, s, today) } : {}),
   };

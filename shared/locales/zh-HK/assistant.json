@@ -150,6 +150,7 @@
     "edit": "編輯後新增",
     "dismiss": "忽略",
     "dismissed": "已忽略",
+    "superseded": "已被新草稿取代",
     "added": "已新增",
     "done": "已完成",
     "view": "查看",
@@ -258,7 +259,8 @@
     "spent": "累計支出",
     "changes": "變更欄位",
     "funding": "付款來源",
-    "bundle": "關聯主訂閱"
+    "bundle": "關聯主訂閱",
+    "settled": "卡上實扣"
   },
   "v": {
     "exempt": "不分攤",
