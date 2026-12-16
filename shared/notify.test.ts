@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
-import { buildDaily, runScheduled, sendDigest, type Digest } from '../worker/notify.ts';
+import { buildDaily, buildMonthly, runScheduled, sendDigest, type Digest } from '../worker/notify.ts';
+import { sendTo } from '../worker/channels.ts';
 import { MIGRATIONS } from '../worker/migrations.gen.ts';
 import type { Env } from '../worker/env.ts';
-import { DEFAULT_SETTINGS, type AppState } from './types.ts';
+import { DEFAULT_SETTINGS, type AppState, type Subscription } from './types.ts';
 import { FALLBACK_FX } from './billing.ts';
 import { flatten, setLocale } from './i18n.ts';
 
@@ -21,6 +22,90 @@ const state = (): AppState => ({
   fx: FALLBACK_FX,
 });
 const digest: Digest = { key: 'daily:2026-01-01', date: '2026-01-01', kind: 'daily', subject: 'Original reminder', intro: 'Saved snapshot', sections: [] };
+
+function walletState(balance: number): AppState {
+  const st = state();
+  st.settings = { ...st.settings, baseCurrency: 'JPY', monthlyDigest: true, remindDays: 3 };
+  const sub: Subscription = {
+    id: 'chat',
+    name: 'ChatGPT Plus',
+    category: 'Other',
+    tags: [],
+    start: '2026-10-17',
+    status: 'active',
+    price: 499.99,
+    currency: 'TRY',
+    cycle: { unit: 'month', every: 1 },
+    methodId: 'wallet',
+  };
+  st.subscriptions = [sub, { ...sub, id: 'video', name: 'Video Premium', price: 159.99, start: '2026-12-27' }];
+  st.methods = [{ id: 'wallet', name: 'Turkey Apple ID', kind: 'prepaid', currency: 'TRY', balance, balanceAsOf: '2026-11-16' }];
+  return st;
+}
+
+async function barkPayload(t: TestContext, d: Digest) {
+  let payload: { title: string; body: string; url: string } | undefined;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, 'https://bark.example.test/push');
+    payload = JSON.parse(String(init.body));
+    return new Response('{}');
+  });
+  await sendTo(
+    { SITE_URL: 'https://ledger.example.test' } as Env,
+    { id: 'bark', name: 'Bark', kind: 'bark', enabled: true, config: { key: 'fixture', server: 'https://bark.example.test' } },
+    d,
+  );
+  assert.ok(payload);
+  assert.equal(payload.url, 'https://ledger.example.test/');
+  assert.ok(!payload.body.includes(payload.url));
+  return payload;
+}
+
+test('Bark sample: short after a historical charge has reduced the calibration', async (t) => {
+  const { title, body } = await barkPayload(t, buildDaily(walletState(836.16), '2026-12-16')!);
+  assert.equal(title, '🔴 Top up Turkey Apple ID');
+  assert.equal(body, 'ChatGPT Plus ₺499.99 tomorrow · balance ₺336 · short ₺164');
+  t.diagnostic(`BARK SAMPLE ${JSON.stringify({ title, body })}`);
+});
+
+test('Bark sample: covered daily charge', async (t) => {
+  const { title, body } = await barkPayload(t, buildDaily(walletState(1495.99), '2026-12-16')!);
+  assert.equal(title, '🟡 ChatGPT Plus ₺499.99 tomorrow');
+  assert.equal(body, 'Balance ₺996 → ₺496 after · no action needed');
+  t.diagnostic(`BARK SAMPLE ${JSON.stringify({ title, body })}`);
+});
+
+test('Bark sample: December preview and January runway shortfall', async (t) => {
+  const { title, body } = await barkPayload(t, buildMonthly(walletState(1495.99), '2026-12-01')!);
+  assert.equal(title, '⚪ December: 2 charges, ₺659.98');
+  assert.equal(body, 'Balance ₺996 covers all · next top-up before Jan 17');
+  t.diagnostic(`BARK SAMPLE ${JSON.stringify({ title, body })}`);
+});
+
+test('Bark daily groups overlapping reminders by wallet and keeps independent expiry alerts', async (t) => {
+  const st = walletState(1259.98);
+  st.subscriptions[1].start = '2026-11-19';
+  st.methods.push({ ...st.methods[0], id: 'other', name: 'Other wallet', balance: 10, balanceExpires: '2026-12-19' });
+  const { title, body } = await barkPayload(t, buildDaily(st, '2026-12-16')!);
+  assert.equal(title, '🔴 Top up Turkey Apple ID');
+  assert.match(body, /^ChatGPT Plus ₺499\.99 tomorrow · 2 charges, ₺659\.98 total · balance ₺600 · short ₺60 \| /);
+  assert.match(body, /expires/i);
+});
+
+test('Bark monthly reports the shortfall when the current month is underfunded and coverage when there is no shortfall', () => {
+  const low = walletState(1099.99);
+  assert.equal(buildMonthly(low, '2026-12-01')?.bark?.body, 'Balance ₺600 · short ₺60 · next top-up before Dec 27');
+  const high = walletState(100499.99);
+  assert.equal(buildMonthly(high, '2026-12-01')?.bark?.body, 'Balance ₺100,000 covers all · covered through Nov 27, 2029');
+});
+
+test('Bark keeps native charges while refusing to infer coverage when the wallet FX rate is missing', () => {
+  const st = walletState(1495.99);
+  st.subscriptions[0].currency = 'ZZZ';
+  const bark = buildDaily(st, '2026-12-16')?.bark;
+  assert.match(bark?.title ?? '', /^🟡 ChatGPT Plus.*499\.99 tomorrow$/);
+  assert.equal(bark?.body, 'Wallet coverage unavailable');
+});
 
 /** 真 SQLite 执行迁移、去重和重试 SQL；邮件绑定只收集调用，不进行网络访问。 */
 function fixture() {

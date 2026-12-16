@@ -127,7 +127,7 @@ export function displayCurrencyDecimals(ccy: string): number {
   return d;
 }
 
-type MoneyOptions = { compact?: boolean; sign?: boolean; decimals?: number };
+type MoneyOptions = { compact?: boolean; sign?: boolean; decimals?: number; locale?: string };
 
 /** 金额文本和分段金额组件共用；显式精度和紧凑显示也不能为零小数货币添加小数。 */
 export function moneyDecimals(n: number, ccy: string, opts: MoneyOptions = {}): number {
@@ -150,7 +150,7 @@ export function moneyTick(n: number, ccy: string): string {
 export function money(n: number, ccy: string, opts: MoneyOptions = {}): string {
   if (!Number.isFinite(n)) return '—';
   const decimals = moneyDecimals(n, ccy, opts);
-  const s = numberFormat(intlLocale(), { minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(Math.abs(n));
+  const s = numberFormat(opts.locale ?? intlLocale(), { minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(Math.abs(n));
   const sign = n < 0 ? '−' : opts.sign && n > 0 ? '+' : '';
   return `${sign}${symbol(ccy)}${s}`;
 }
@@ -173,15 +173,15 @@ export function flow(n: number, ccy: string, opts: { compact?: boolean; decimals
 }
 
 /** 日期字符串（YYYY-MM-DD）按当前语言格式化；按 UTC 解析，避免时区把日期挪一天 */
-function fmtDate(d: string, o: Intl.DateTimeFormatOptions): string {
+function fmtDate(d: string, o: Intl.DateTimeFormatOptions, locale = intlLocale()): string {
   const [y, m, day] = d.split('-').map(Number);
-  return dateFormat(intlLocale(), { ...o, timeZone: 'UTC' }).format(new Date(Date.UTC(y, m - 1, day)));
+  return dateFormat(locale, { ...o, timeZone: 'UTC' }).format(new Date(Date.UTC(y, m - 1, day)));
 }
 
 /** 「10月20日」「Oct 20」；withWeek 附带星期 */
-export function cnDate(d: string, withWeek = false): string {
-  const s = fmtDate(d, { month: 'short', day: 'numeric' });
-  return withWeek ? `${s} ${fmtDate(d, { weekday: 'short' })}` : s;
+export function cnDate(d: string, withWeek = false, locale?: string): string {
+  const s = fmtDate(d, { month: 'short', day: 'numeric' }, locale);
+  return withWeek ? `${s} ${fmtDate(d, { weekday: 'short' }, locale)}` : s;
 }
 
 /** 星期几的简写：「周一」「Mon」 */
@@ -190,13 +190,13 @@ export function weekdayOf(d: string): string {
 }
 
 /** 今年的日期省略年份，往年的带上年份，避免「1月17日」到底是哪一年的歧义 */
-export function cnDateAuto(d: string, today: string): string {
-  return d.slice(0, 4) === today.slice(0, 4) ? cnDate(d) : cnDateFull(d);
+export function cnDateAuto(d: string, today: string, locale?: string): string {
+  return d.slice(0, 4) === today.slice(0, 4) ? cnDate(d, false, locale) : cnDateFull(d, locale);
 }
 
 /** 「2026年10月20日」「Oct 20, 2026」 */
-export function cnDateFull(d: string): string {
-  return fmtDate(d, { year: 'numeric', month: 'short', day: 'numeric' });
+export function cnDateFull(d: string, locale?: string): string {
+  return fmtDate(d, { year: 'numeric', month: 'short', day: 'numeric' }, locale);
 }
 
 /** 数字日期，顺序与分隔符跟随语言：短的「11/15」「15/11」「15.11.」，带年份的「11/15/2026」「15/11/2026」「2026/11/15」 */
@@ -224,9 +224,9 @@ export function datePattern(): string {
 }
 
 /** 「2026年10月」「Oct 2026」；month 为 YYYY-MM。numeric 写成两位年份的数字月份：「10/26」「26/10」 */
-export function monthLabel(month: string, opts: { year?: boolean; long?: boolean; numeric?: boolean } = {}): string {
-  if (opts.numeric) return fmtDate(`${month}-01`, { year: '2-digit', month: 'numeric' });
-  return fmtDate(`${month}-01`, { month: opts.long ? 'long' : 'short', ...(opts.year === false ? {} : { year: 'numeric' }) });
+export function monthLabel(month: string, opts: { year?: boolean; long?: boolean; numeric?: boolean; locale?: string } = {}): string {
+  if (opts.numeric) return fmtDate(`${month}-01`, { year: '2-digit', month: 'numeric' }, opts.locale);
+  return fmtDate(`${month}-01`, { month: opts.long ? 'long' : 'short', ...(opts.year === false ? {} : { year: 'numeric' }) }, opts.locale);
 }
 
 /**
@@ -249,8 +249,8 @@ export function weekdayShort(i: number, narrow = false): string {
 }
 
 /** 今天、明天、3 天后、2 个月后 */
-export function relDays(n: number): string {
-  const rtf = relativeFormat(intlLocale(), { numeric: 'auto' });
+export function relDays(n: number, locale = intlLocale()): string {
+  const rtf = relativeFormat(locale, { numeric: 'auto' });
   // 两个月内按天，两年内按月，再远按年：两年付的下次扣款说「2 年后」，不说「24 个月后」
   if (Math.abs(n) < 60) return rtf.format(n, 'day');
   if (Math.abs(n) < 700) return rtf.format(Math.round(n / 30), 'month');
@@ -259,9 +259,9 @@ export function relDays(n: number): string {
 
 /** 下次扣款等未来日期的统一写法：两周内说「今天 / 明天 / 3天后」，再远写日期（不是今年的带年份）。侧栏、总览、列表共用这一个口径 */
 export const NEAR_DAYS = 14;
-export function nearDate(date: string, today: string): string {
+export function nearDate(date: string, today: string, locale?: string): string {
   const n = Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000);
-  return n <= NEAR_DAYS ? relDays(n) : cnDateAuto(date, today);
+  return n <= NEAR_DAYS ? relDays(n, locale) : cnDateAuto(date, today, locale);
 }
 
 /** 合租收费周期的文字：按月、按季……不在常用选项里的写成「按 N 个月」 */

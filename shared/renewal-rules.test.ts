@@ -143,15 +143,14 @@ test('public cash dates agree with private dates without exposing notes', () => 
   assert.deepEqual(dates(masked), dates(s));
   assert.equal(masked.notes, undefined);
 });
-test('charge and cancellation reminders use independent dates and existing lead setting', () => {
+test('daily digest follows the charge lead and omits cancellation notices', () => {
   const s = sub({ start: '2026-01-01', chargeLeadDays: 5, cancelLeadDays: 1 });
   const st = state(s);
-  const cancellation = buildDaily(st, '2026-01-23');
-  assert.ok(cancellation?.sections.some((section) => section.rows.some((row) => row.days === 3)));
+  assert.equal(buildDaily(st, '2026-01-23'), undefined);
   const charge = buildDaily(st, '2026-01-24');
   assert.ok(charge?.sections.some((section) => section.rows.some((row) => row.days === 3)));
   st.subscriptions[0].remindDays = -1;
-  assert.equal(buildDaily(st, '2026-01-23'), undefined);
+  assert.equal(buildDaily(st, '2026-01-24'), undefined);
 });
 test('rule validation rejects negative, fractional, excessive and invalid-history inputs', () => {
   for (const value of [-1, 1.5, 3661, NaN, Infinity]) assert.ok(subError(sub({ chargeLeadDays: value })));

@@ -15,7 +15,7 @@ const headingOf = (s: Section) => `${s.heading} · ${s.rows.length}`;
 const metaOf = (r: Row) => [r.detail && r.days != null ? relDays(r.days) : '', r.detail ?? r.sub, r.note].filter(Boolean).join(' · ');
 
 /** 纯文本：Bark、ntfy、通用 Webhook 等用 */
-function toText(d: Digest, siteUrl: string): string {
+function toText(d: Digest, siteUrl?: string): string {
   const lines = [d.intro, ''];
   if (d.stats?.length) lines.push(d.stats.map((x) => `${x.label} ${x.value}`).join(' · '), '');
   for (const s of d.sections) {
@@ -27,7 +27,7 @@ function toText(d: Digest, siteUrl: string): string {
     if (s.total) lines.push(`${s.total.label}  ${s.total.amount}`);
     lines.push('');
   }
-  lines.push(`${siteUrl}/`);
+  if (siteUrl !== undefined) lines.push(`${siteUrl}/`);
   return lines.join('\n').trim();
 }
 
@@ -177,8 +177,8 @@ export async function sendTo(env: Env, c: Channel, d: Digest): Promise<void> {
       const server = (c.config.server?.trim() || 'https://api.day.app').replace(/\/$/, '');
       await post(`${server}/push`, {
         device_key: need(c, 'key', 'deviceKey'),
-        title: d.subject,
-        body: toText(d, site),
+        title: d.kind === 'test' ? d.subject : (d.bark?.title ?? d.subject),
+        body: d.bark ? d.bark.body.replace(/\s+/g, ' ').trim() : toText(d),
         url: `${site}/`,
         group: t('notify.appName'),
       });

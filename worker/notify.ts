@@ -11,7 +11,6 @@ import {
   isSeparate,
   nextCharge,
   phaseSubs,
-  renewalDates,
   memberAboard,
   memberUnpaidFrom,
   memberCollection,
@@ -21,12 +20,13 @@ import {
   todayIn,
   totals,
   chargeMethodId,
+  type Charge,
   type Runway,
 } from '../shared/billing.ts';
 import { contractEvents } from '../shared/contract.ts';
 import { resolveState } from '../shared/bundle.ts';
 import { toBaseOrNaN } from '../shared/fx.ts';
-import { billLabel, cnDate, money, monthLabel, relDays } from '../shared/format.ts';
+import { billLabel, cnDate, cnDateAuto, money, monthLabel, nearDate, relDays } from '../shared/format.ts';
 import { t } from '../shared/i18n.ts';
 import { channelsOf, type AppState, type PaymentMethod, type Subscription } from '../shared/types.ts';
 import type { Env } from './env.ts';
@@ -71,6 +71,103 @@ export interface Digest {
   preheader?: string;
   /** 概览数字：月度账单的本月预计、笔数、月均支出 */
   stats?: Array<{ label: string; value: string }>;
+  /** English push copy, saved with the digest so retries reuse the same message. */
+  bark?: { title: string; body: string };
+}
+
+type ReminderCharge = Pick<Charge, 'sub' | 'date' | 'amount' | 'currency' | 'methodId' | 'funding'>;
+type BarkMessage = NonNullable<Digest['bark']>;
+
+function chargeGroups(charges: ReminderCharge[]) {
+  const groups = new Map<string | undefined, ReminderCharge[]>();
+  for (const charge of charges) {
+    const id = chargeMethodId(charge);
+    const group = groups.get(id) ?? [];
+    group.push(charge);
+    groups.set(id, group);
+  }
+  return groups;
+}
+
+function chargeTotalText(charges: ReminderCharge[]): string {
+  const totals = new Map<string, number>();
+  for (const c of charges) totals.set(c.currency, (totals.get(c.currency) ?? 0) + c.amount);
+  return [...totals].map(([currency, amount]) => money(amount, currency, { locale: 'en' })).join(' + ');
+}
+
+function countText(charges: ReminderCharge[]): string {
+  return `${charges.length} ${charges.length === 1 ? 'charge' : 'charges'}`;
+}
+
+function walletThrough(r: Runway, through: string) {
+  let after = r.current;
+  let lowest = after;
+  for (const c of r.forecast) {
+    if (c.date > through) break;
+    after = c.balanceAfter;
+    lowest = Math.min(lowest, after);
+  }
+  // Use the same tolerance as the runway for floating-point residues at whole-unit boundaries.
+  return { after, short: Math.max(0, Math.ceil(-lowest - 1e-9)) };
+}
+
+const whole = (amount: number, currency: string) => money(amount, currency, { decimals: 0, locale: 'en' });
+
+function barkDaily(charges: ReminderCharge[], runways: Map<string, Runway>, today: string) {
+  const explained = new Set<Runway>();
+  const messages: BarkMessage[] = [];
+  for (const [id, group] of chargeGroups(charges)) {
+    const first = group[0];
+    const charge = `${first.sub.name} ${money(first.amount, first.currency, { locale: 'en' })} ${nearDate(first.date, today, 'en')}`;
+    const lead = group.length === 1 ? charge : `${charge} · ${countText(group)}, ${chargeTotalText(group)} total`;
+    const r = id == null ? undefined : runways.get(id);
+    if (!r) {
+      messages.push({ title: `🟡 ${charge}`, body: group.length === 1 ? 'Upcoming charge' : `${countText(group)}, ${chargeTotalText(group)} total` });
+      continue;
+    }
+    const through = group[group.length - 1].date;
+    const { after, short } = walletThrough(r, through);
+    const currency = r.method.currency;
+    const balance = whole(r.current, currency);
+    if (short > 0) {
+      messages.push({ title: `🔴 Top up ${r.method.name}`, body: `${lead} · balance ${balance} · short ${whole(short, currency)}` });
+      if (r.shortfall && r.shortfall.date <= through) explained.add(r);
+    } else {
+      const afterText = Number.isFinite(short) ? `Balance ${balance} → ${whole(after, currency)} after · no action needed` : 'Wallet coverage unavailable';
+      messages.push({ title: `🟡 ${charge}`, body: group.length === 1 ? afterText : `${countText(group)}, ${chargeTotalText(group)} total · ${afterText}` });
+    }
+  }
+  messages.sort((a, b) => Number(b.title.startsWith('🔴')) - Number(a.title.startsWith('🔴')));
+  return { messages, explained };
+}
+
+function barkMonthly(charges: Charge[], state: AppState, today: string, end: string): BarkMessage {
+  const month = monthLabel(today.slice(0, 7), { year: false, long: true, locale: 'en' });
+  const previews = [...chargeGroups(charges)].map(([id, group]) => {
+    const method = state.methods.find((m) => m.id === id);
+    const r = method && runwayFor(method, state, today);
+    const title = `${countText(group)}, ${chargeTotalText(group)}`;
+    if (!r) return { title, body: 'Scheduled charges', name: method?.name ?? 'Unassigned' };
+    const currency = r.method.currency;
+    const balance = `Balance ${whole(r.current, currency)}`;
+    const { short } = walletThrough(r, addDays(end, -1));
+    const lastKnown = r.forecast.filter((c) => Number.isFinite(c.balanceAfter)).at(-1)?.date ?? group[group.length - 1].date;
+    const unknownAhead = r.forecast.some((c) => !Number.isFinite(c.balanceAfter));
+    const next = r.shortfall
+      ? `next top-up before ${cnDate(r.shortfall.date, false, 'en')}`
+      : unknownAhead
+        ? 'future coverage unavailable'
+        : `covered through ${cnDateAuto(lastKnown, today, 'en')}`;
+    const body = !Number.isFinite(short)
+      ? 'Wallet coverage unavailable'
+      : `${short > 0 ? `${balance} · short ${whole(short, currency)}` : `${balance} covers all`} · ${next}`;
+    return { title, body, name: r.method.name };
+  });
+  if (previews.length === 1) return { title: `⚪ ${month}: ${previews[0].title}`, body: previews[0].body };
+  return {
+    title: `⚪ ${month}: ${countText(charges)}`,
+    body: previews.map(({ name, title, body }) => `${name}: ${title} · ${body}`).join(' | ') || 'No charges scheduled',
+  };
 }
 
 /** 订阅图标：自己填的 emoji / 图片，没有就用官网的站点图标 */
@@ -112,14 +209,16 @@ export function buildDaily(state: AppState, today: string): Digest | undefined {
   const { settings, fx } = state;
   const base = settings.baseCurrency;
   const renew: Row[] = [];
+  const upcoming: ReminderCharge[] = [];
   const trials: Row[] = [];
-  const cancellation: Row[] = [];
   const ending: Row[] = [];
   const carpool: Row[] = [];
   const proxy: Row[] = [];
   const balance: Row[] = [];
   const contracts: Row[] = [];
   const headline: string[] = [];
+  const runways = new Map<string, Runway>();
+  const shortfallRows = new Map<Row, Runway>();
 
   for (const s of state.subscriptions) {
     const raw = rawById.get(s.id) ?? s;
@@ -169,10 +268,9 @@ export function buildDaily(state: AppState, today: string): Digest | undefined {
           const method = state.methods.find((m) => m.id === s.methodId);
           // 后付费账单按所用那一期计价
           // 分开记时按这期还没缴的部分
-          const price =
-            postpaid || isSeparate(currentPhase(s, today))
-              ? (chargesBetween(s, n, n, today).find((c) => !c.kind && !c.paidOn)?.amount ?? priceAt(s, n))
-              : priceAt(s, n);
+          const due = chargesBetween(s, n, n, today).find((c) => !c.kind && !c.paidOn);
+          const price = postpaid || isSeparate(currentPhase(s, today)) ? (due?.amount ?? priceAt(s, n)) : priceAt(s, n);
+          upcoming.push(due ?? { sub: s, date: n, amount: price, currency: s.currency });
           const conv = s.currency !== base ? `≈ ${money(convert(price, s.currency, base, fx), base)}` : undefined;
           const introEnds = !(s.intro && s.intro.until > n) && !!s.intro && diffDays(s.intro.until, n) < 40;
           renew.push({
@@ -188,23 +286,6 @@ export function buildDaily(state: AppState, today: string): Digest | undefined {
           headline.push(
             t(postpaid ? 'notify.renew.billHeadline' : 'notify.renew.headline', { name: s.name, when: relDays(d), price: money(price, s.currency) }),
           );
-        }
-      }
-    }
-    if (['active', 'trial'].includes(st) && !s.end) {
-      const deadline = renewalDates(s, today).cancelBy;
-      if (deadline) {
-        const d = diffDays(today, deadline);
-        if (d === remind || (remind > 1 && d === 1) || d === 0) {
-          cancellation.push({
-            title: s.name,
-            sub: t('core.renewal.cancelReminder', { date: cnDate(deadline, true) }),
-            amount: cnDate(deadline),
-            days: d,
-            tone: 'warn',
-            icon: iconOf(s),
-          });
-          headline.push(t('core.renewal.cancelReminder', { date: cnDate(deadline, true) }));
         }
       }
     }
@@ -271,6 +352,7 @@ export function buildDaily(state: AppState, today: string): Digest | undefined {
 
   for (const m of state.methods) {
     const r = runwayFor(m, state, today);
+    if (r) runways.set(m.id, r);
     const lead = m.lowRunwayDays ?? 30;
     // 余额到期作废：和不足提醒同一组提前天数
     const left = r?.expiring && r.expiring.date >= today ? diffDays(today, r.expiring.date) : -1;
@@ -287,13 +369,15 @@ export function buildDaily(state: AppState, today: string): Digest | undefined {
     if (!r?.shortfall) continue;
     const d = diffDays(today, r.shortfall.date);
     if (d === lead || d === 14 || d === 7 || d === 3 || d === 1 || d === 0) {
-      balance.push({
+      const row: Row = {
         title: m.name,
         sub: balanceNote(r, m, today),
         amount: relDays(d),
         tone: 'warn',
         icon: methodIcon(m),
-      });
+      };
+      balance.push(row);
+      shortfallRows.set(row, r);
       headline.push(t('notify.balance.headline', { name: m.name }));
     }
   }
@@ -301,7 +385,6 @@ export function buildDaily(state: AppState, today: string): Digest | undefined {
   const sections: Section[] = [
     { heading: t('notify.section.renew'), rows: renew },
     { heading: t('notify.section.trials'), rows: trials },
-    { heading: t('core.renewal.cancelBy'), rows: cancellation },
     { heading: t('notify.section.contract'), rows: contracts },
     { heading: t('notify.section.balance'), rows: balance },
     { heading: t('notify.section.carpool'), rows: carpool },
@@ -314,6 +397,23 @@ export function buildDaily(state: AppState, today: string): Digest | undefined {
       ? t('notify.daily.title', { headline: headline[0] })
       : t('notify.daily.titleMore', { headline: headline[0], count: headline.length, more: headline.length - 1 });
   const tot = totals(state, today);
+  upcoming.sort((a, b) => a.date.localeCompare(b.date));
+  const { messages, explained } = barkDaily(upcoming, runways, today);
+  const extra = sections
+    .filter((s) => s.rows !== renew)
+    .flatMap((s) =>
+      s.rows
+        .filter((row) => {
+          const warning = shortfallRows.get(row);
+          return !warning || !explained.has(warning);
+        })
+        .map((row) => [row.title, row.amount, row.sub].filter(Boolean).join(' ')),
+    );
+  const [first, ...rest] = messages;
+  const bark = {
+    title: first?.title ?? headline[0] ?? sections[0].heading,
+    body: [first?.body, ...rest.map((message) => `${message.title} · ${message.body}`), ...extra].filter(Boolean).join(' | '),
+  };
   return {
     key: `daily:${today}`,
     kind: 'daily',
@@ -322,6 +422,7 @@ export function buildDaily(state: AppState, today: string): Digest | undefined {
     intro: t('notify.daily.intro', { mrr: money(tot.mrr, base, { compact: true }), count: tot.activeCount }),
     sections,
     date: today,
+    bark,
     // 标题只放得下第一项，其余几项放进预览行
     preheader: headline.length > 1 ? headline.slice(1).join(' · ') : undefined,
   };
@@ -361,6 +462,7 @@ export function buildMonthly(state: AppState, today: string): Digest | undefined
     title: t('notify.monthly.title', p),
     intro: t('notify.monthly.intro', p),
     date: today,
+    bark: barkMonthly(charges, state, today, end),
     stats: [
       { label: t('notify.email.stat.sum'), value: p.sum },
       { label: t('notify.email.stat.count'), value: String(p.count) },
