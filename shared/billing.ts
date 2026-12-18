@@ -2482,7 +2482,7 @@ export interface Runway {
   current: number;
   monthlyDrain: number;
   /** 余额首次不足以支付的那笔扣款；今天这笔不够时就是今天；current 始终扣到今天，充值和校准都以它为准 */
-  shortfall?: Charge;
+  shortfall?: Charge & { amountInMethod: number };
   /** 扣那一笔之前还剩多少 */
   beforeShortfall?: number;
   /** 校准之后到今天已经扣掉的金额（账户币种） */
@@ -2543,7 +2543,7 @@ export function runwayFor(method: PaymentMethod, state: AppState, today: string,
   const proxyCharges = new Map(
     state.subscriptions.filter((s) => s.proxy?.charged?.length).map((s) => [s.id, new Map(s.proxy!.charged!.map((c) => [c.charge, c]))]),
   );
-  let shortfall: Charge | undefined;
+  let shortfall: Runway['shortfall'];
   let beforeShortfall: number | undefined;
   let spentSince = 0;
   const dueToday: Runway['dueToday'] = [];
@@ -2586,7 +2586,7 @@ export function runwayFor(method: PaymentMethod, state: AppState, today: string,
     if (c.date === today && !c.kind && amt !== 0) dueToday.push({ ...c, amountInMethod: amt });
     // 退款、失败记录不会让余额不够；过去的扣款已经发生，只有今天和之后才谈得上付不付得起
     if (!shortfall && c.date >= today && amt > 0 && bal - amt < -1e-9) {
-      shortfall = c;
+      shortfall = { ...c, amountInMethod: amt };
       beforeShortfall = bal;
     }
     if (c.date <= today) {

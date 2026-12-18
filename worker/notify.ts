@@ -143,6 +143,19 @@ function barkDaily(charges: ReminderCharge[], runways: Map<string, Runway>, toda
   return { messages, explained };
 }
 
+function barkShortfall(r: Runway, today: string): BarkMessage {
+  const charge = r.shortfall!;
+  const days = diffDays(today, charge.date);
+  const deadline = days === 0 ? 'today' : days === 1 ? 'by tomorrow' : `by ${cnDate(charge.date, false, 'en')}`;
+  const balance = r.beforeShortfall!;
+  const currency = r.method.currency;
+  const short = Math.ceil(charge.amountInMethod - balance - 1e-9);
+  return {
+    title: `${days <= 3 ? '🔴' : '🟡'} Top up ${r.method.name} ${deadline}`,
+    body: `${charge.sub.name} ${money(charge.amount, charge.currency, { locale: 'en' })} · balance ${whole(balance, currency)}${days === 0 ? '' : ' by then'} · short ${whole(short, currency)}`,
+  };
+}
+
 function barkMonthly(charges: Charge[], state: AppState, today: string, end: string): BarkMessage {
   const month = monthLabel(today.slice(0, 7), { year: false, long: true, locale: 'en' });
   const previews = [...chargeGroups(charges)].map(([id, group]) => {
@@ -431,16 +444,18 @@ export function buildDaily(state: AppState, today: string): Digest | undefined {
   const tot = totals(state, today);
   upcoming.sort((a, b) => a.date.localeCompare(b.date));
   const { messages, explained } = barkDaily(upcoming, runways, today);
-  const extra = sections
-    .filter((s) => s.rows !== renew)
-    .flatMap((s) =>
-      s.rows
-        .filter((row) => {
-          const warning = shortfallRows.get(row);
-          return !warning || !explained.has(warning);
-        })
-        .map((row) => [row.title, row.amount, row.sub].filter(Boolean).join(' ')),
-    );
+  const extra: string[] = [];
+  for (const section of sections) {
+    if (section.rows === renew) continue;
+    for (const row of section.rows) {
+      const warning = shortfallRows.get(row);
+      if (warning) {
+        if (!explained.has(warning)) messages.push(barkShortfall(warning, today));
+      } else {
+        extra.push([row.title, row.amount, row.sub].filter(Boolean).join(' '));
+      }
+    }
+  }
   const [first, ...rest] = messages;
   const summary = [first?.body, ...rest.map((message) => `${message.title} · ${message.body}`), ...extra].filter(Boolean).join(' | ');
   const bark = {

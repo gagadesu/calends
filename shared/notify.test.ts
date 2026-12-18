@@ -88,6 +88,101 @@ function manualRenewals(sub: Subscription): Subscription[] {
   return [manual, { ...manual, id: 'domain', name: 'Domain Hosting', nextDue: '2026-12-17', price: 119.99 }];
 }
 
+function shortfallState(): AppState {
+  const st = walletState(996.15);
+  st.methods[0].balanceAsOf = '2026-12-02';
+  return st;
+}
+
+test('Bark standalone 30-day low balance keeps exact charge and projected shortfall', async (t) => {
+  const d = buildDaily(shortfallState(), '2026-12-18')!;
+  const { title, body } = await barkPayload(t, d);
+  assert.equal(title, '🟡 Top up Turkey Apple ID by Jan 17');
+  assert.equal(body, 'ChatGPT Plus ₺499.99 · balance ₺336 by then · short ₺164');
+  t.diagnostic(`BARK SAMPLE 30d ${JSON.stringify({ title, body })}`);
+  assert.equal(d.subject, 'Subscription reminder: Turkey Apple ID balance running low');
+  assert.deepEqual(
+    d.sections.map(({ heading, rows }) => ({ heading, rows: rows.map(({ title, amount, sub }) => ({ title, amount, sub })) })),
+    [
+      {
+        heading: 'Low balance',
+        rows: [
+          {
+            title: 'Turkey Apple ID',
+            amount: 'in 30 days',
+            sub: 'Set to ₺996.15 on Dec 2, ₺499.99 charged since. Only ₺336.17 left by Jan 17, not enough for ChatGPT Plus (₺499.99)',
+          },
+        ],
+      },
+    ],
+  );
+});
+
+test('non-Bark low balance retains the rich notification payload', async (t) => {
+  const d = buildDaily(shortfallState(), '2026-12-18')!;
+  let payload: { title: string; message: string } | undefined;
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    payload = JSON.parse(String(init.body));
+    return new Response('{}');
+  });
+  await sendTo(
+    { SITE_URL: 'https://ledger.example.test' } as Env,
+    { id: 'ntfy', name: 'ntfy', kind: 'ntfy', enabled: true, config: { topic: 'fixture', server: 'https://ntfy.example.test' } },
+    d,
+  );
+  assert.equal(payload?.title, 'Subscription reminder: Turkey Apple ID balance running low');
+  assert.match(
+    payload?.message ?? '',
+    /Turkey Apple ID  in 30 days\n  Set to ₺996\.15 on Dec 2, ₺499\.99 charged since\. Only ₺336\.17 left by Jan 17, not enough for ChatGPT Plus \(₺499\.99\)/,
+  );
+  assert.match(
+    renderEmail(d, 'https://ledger.example.test').html,
+    /Set to ₺996\.15 on Dec 2, ₺499\.99 charged since\. Only ₺336\.17 left by Jan 17, not enough for ChatGPT Plus/,
+  );
+});
+
+test('Bark standalone shortfall urgency at 3, 1 and 0 days', async (t) => {
+  const st = shortfallState();
+  st.settings.remindDays = -1;
+  for (const [today, days, deadline, balance] of [
+    ['2027-01-14', 3, 'by Jan 17', 'balance ₺336 by then'],
+    ['2027-01-16', 1, 'by tomorrow', 'balance ₺336 by then'],
+    ['2027-01-17', 0, 'today', 'balance ₺336'],
+  ] as const) {
+    const { title, body } = await barkPayload(t, buildDaily(st, today)!);
+    assert.equal(title, `🔴 Top up Turkey Apple ID ${deadline}`);
+    assert.equal(body, `ChatGPT Plus ₺499.99 · ${balance} · short ₺164`);
+    t.diagnostic(`BARK SAMPLE ${days}d ${JSON.stringify({ title, body })}`);
+  }
+});
+
+test('Bark charge summary explains the same low balance once', async (t) => {
+  const { title, body } = await barkPayload(t, buildDaily(shortfallState(), '2027-01-14')!);
+  assert.equal(title, '🔴 Top up Turkey Apple ID');
+  assert.equal(body, 'ChatGPT Plus ₺499.99 in 3 days · balance ₺336 · short ₺164');
+});
+
+test('Bark standalone low balance and manual renewals share the digest', async (t) => {
+  const st = shortfallState();
+  const manual = manualRenewals(st.subscriptions[0])[0];
+  st.subscriptions.push({ ...manual, nextDue: '2026-12-18' });
+  const { title, body } = await barkPayload(t, buildDaily(st, '2026-12-18')!);
+  assert.equal(title, '🟡 Top up Turkey Apple ID by Jan 17');
+  assert.equal(body, 'ChatGPT Plus ₺499.99 · balance ₺336 by then · short ₺164\nRenew manually: Cloud Storage ₺749.99 today');
+});
+
+test('Bark compact shortfall retains independent expiry and trial reminders', async (t) => {
+  const st = shortfallState();
+  st.methods.push({ id: 'other', name: 'Other wallet', kind: 'prepaid', currency: 'TRY', balance: 10, balanceExpires: '2026-12-21' });
+  st.subscriptions.push({ ...st.subscriptions[0], id: 'trial', name: 'Fictional Trial', status: 'trial', trialEnd: '2026-12-21', methodId: undefined });
+  const { title, body } = await barkPayload(t, buildDaily(st, '2026-12-18')!);
+  assert.equal(title, '🟡 Top up Turkey Apple ID by Jan 17');
+  assert.match(body, /^ChatGPT Plus ₺499\.99 · balance ₺336 by then · short ₺164 \| /);
+  assert.equal(body.match(/Fictional Trial/g)?.length, 1);
+  assert.equal(body.match(/Other wallet/g)?.length, 1);
+  assert.match(body, /Expires Dec 21; about ₺10\.00 will be forfeited/);
+});
+
 test('Bark lists all manual renewals on a manual-only day', async (t) => {
   const st = walletState(1495.99);
   st.subscriptions = manualRenewals(st.subscriptions[0]);
